@@ -40,6 +40,80 @@ func TestGCRunning(t *testing.T) {
 	}
 }
 
+// A payload one app's sandbox still runs on keeps that app's shims of it,
+// not every app's: an app on the newer payload, or not running, loses its
+// files of the older one.
+func TestGCRunningPerApp(t *testing.T) {
+	d := world(t)
+	for _, v := range []string{"0.4.1", "0.4.2"} {
+		if _, err := d.Install(payload(v)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := enable(t, d, "0.4.2", Metadata{}, gateconf.Fallback); err != nil {
+		t.Fatal(err)
+	}
+	const other, idle = "org.example.Other", "org.example.Idle"
+	var dirs []string
+	for _, a := range []string{app, other, idle} {
+		for _, v := range []string{"0.4.1", "0.4.2"} {
+			dirs = append(dirs, d.ShimDir(a, v), filepath.Join(d.AppDir(a), ".auto-"+v+".1-2"))
+		}
+	}
+	for _, dir := range dirs {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// other runs on 0.4.1, app on 0.4.2; RunningScript's output, two info
+	// files one after the other.
+	inst := func(a, v string) string {
+		return "[Application]\nname=" + a + "\n\n[Context]\nfilesystems=~/.local/share/flatpak/flatpark-gate/" + v +
+			":ro;\n[Environment]\nFLATPARK_GATE_SHIMS=" + d.ShimDir(a, v) + "\n"
+	}
+	if _, err := d.GC(ParseRunning([]byte(inst(other, "0.4.1") + "\n" + inst(app, "0.4.2") + "\n"))); err != nil {
+		t.Fatal(err)
+	}
+	if vs, _ := d.Versions(); !reflect.DeepEqual(vs, []string{"0.4.1", "0.4.2"}) {
+		t.Errorf("after GC: %v", vs)
+	}
+	for _, c := range []struct {
+		a, v string
+		want bool
+	}{
+		{app, "0.4.1", false}, {app, "0.4.2", true},
+		{other, "0.4.1", true}, {other, "0.4.2", true},
+		{idle, "0.4.1", false}, {idle, "0.4.2", true},
+	} {
+		for _, dir := range []string{d.ShimDir(c.a, c.v), filepath.Join(d.AppDir(c.a), ".auto-"+c.v+".1-2")} {
+			if _, err := os.Stat(dir); (err == nil) != c.want {
+				t.Errorf("%s: exists %v, want %v", dir, err == nil, c.want)
+			}
+		}
+	}
+	// Not known: every app keeps its files of a kept payload.
+	if err := os.MkdirAll(d.ShimDir(idle, "0.4.1"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.GC(nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(d.ShimDir(idle, "0.4.1")); err != nil {
+		t.Errorf("unknown running: %v", err)
+	}
+}
+
+func TestParseRunning(t *testing.T) {
+	out := "[Application]\nname=a\n\n[Context]\nx=1\n\n[Application]\nname=b\n\n"
+	r := ParseRunning([]byte(out))
+	if len(r.infos) != 2 || string(r.infos[0]) != "[Application]\nname=a\n\n[Context]\nx=1\n\n" {
+		t.Errorf("infos: %q", r.infos)
+	}
+	if r := ParseRunning(nil); len(r.infos) != 0 {
+		t.Errorf("empty: %q", r.infos)
+	}
+}
+
 func TestRunningNames(t *testing.T) {
 	d := world(t)
 	tilde := "~/.local/share/flatpak/flatpark-gate/"

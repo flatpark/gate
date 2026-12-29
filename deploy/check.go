@@ -96,8 +96,10 @@ const keepVersions = 2
 // GC removes the payloads no override points at and no running sandbox
 // names (running; nil when not known: then the newest two stay), except
 // the newest, with the apps' shims and automatic shims of those
-// versions, and temporary directories left by runs that died. It
-// returns what it removed.
+// versions, and temporary directories left by runs that died. When what
+// runs is known, an app's shims of a kept payload go too unless its
+// override, a running sandbox of its own or being the newest keeps them.
+// It returns what it removed.
 func (d *Deploy) GC(running *Running) ([]string, error) {
 	apps, err := d.Enabled()
 	if err != nil {
@@ -107,9 +109,10 @@ func (d *Deploy) GC(running *Running) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	used := map[string]bool{}
+	used, appVersion := map[string]bool{}, map[string]string{}
 	for _, a := range apps {
 		used[a.Version] = true
+		appVersion[a.App] = a.Version
 	}
 	newest := 1
 	if running == nil {
@@ -142,7 +145,19 @@ func (d *Deploy) GC(running *Running) ([]string, error) {
 		}
 	}
 	// Per app: shims-<v>, auto-<v> and its sets .auto-<v>.* of versions
-	// no longer kept.
+	// no longer kept and, when what runs is known, of kept versions the
+	// app itself does not use: a payload another app's sandbox still runs
+	// on keeps only that app's files.
+	newestVersion := ""
+	if len(versions) > 0 {
+		newestVersion = versions[len(versions)-1]
+	}
+	keepFor := func(app, v string) bool {
+		if !keep[v] {
+			return false
+		}
+		return running == nil || v == newestVersion || appVersion[app] == v || running.NamesApp(d, app, v)
+	}
 	appsDir := filepath.Join(d.Root, names.AppsDir)
 	appEntries, _ := os.ReadDir(appsDir)
 	for _, ae := range appEntries {
@@ -175,7 +190,7 @@ func (d *Deploy) GC(running *Running) ([]string, error) {
 			default:
 				continue
 			}
-			if v != "" && !keep[v] && validVersion(v) {
+			if v != "" && !keepFor(ae.Name(), v) && validVersion(v) {
 				rm(filepath.Join(dir, e.Name()))
 			}
 		}

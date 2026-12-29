@@ -92,8 +92,28 @@ for i in $ids; do
 done
 exit 0`
 
-// ParseRunning is the Running of RunningScript's output.
-func ParseRunning(out []byte) *Running { return &Running{infos: [][]byte{out}} }
+// ParseRunning is the Running of RunningScript's output: the info files
+// one after the other, each starting with its [Application] group.
+func ParseRunning(out []byte) *Running {
+	r := &Running{}
+	start := 0
+	for i := 0; i < len(out); {
+		j := bytes.Index(out[i:], []byte("[Application]\n"))
+		if j < 0 {
+			break
+		}
+		at := i + j
+		if at > start && out[at-1] == '\n' {
+			r.infos = append(r.infos, out[start:at])
+			start = at
+		}
+		i = at + 1
+	}
+	if len(bytes.TrimSpace(out[start:])) > 0 {
+		r.infos = append(r.infos, out[start:])
+	}
+	return r
+}
 
 // Names reports whether a running sandbox names the payload of version v:
 // its directory in an environment variable (absolute) or a filesystem
@@ -102,18 +122,38 @@ func (r *Running) Names(d *Deploy, v string) bool {
 	if r == nil {
 		return false
 	}
-	dir := d.PayloadDir(v)
-	paths := []string{dir}
-	if d.Home != "" {
-		if rel, err := filepath.Rel(d.Home, dir); err == nil && !strings.HasPrefix(rel, "..") {
-			paths = append(paths, "~/"+rel)
+	for _, info := range r.infos {
+		if namesDir(d, info, d.PayloadDir(v)) {
+			return true
 		}
 	}
+	return false
+}
+
+// NamesApp reports whether a running sandbox of the app names the payload
+// of version v: one instance names both the app's directory and the
+// payload's. The app's shims and automatic shims of v are what that
+// instance uses.
+func (r *Running) NamesApp(d *Deploy, app, v string) bool {
+	if r == nil {
+		return false
+	}
 	for _, info := range r.infos {
-		for _, p := range paths {
-			if containsPath(info, p) {
-				return true
-			}
+		if namesDir(d, info, d.AppDir(app)) && namesDir(d, info, d.PayloadDir(v)) {
+			return true
+		}
+	}
+	return false
+}
+
+// namesDir: info names dir, absolute or as ~/... when below HOME.
+func namesDir(d *Deploy, info []byte, dir string) bool {
+	if containsPath(info, dir) {
+		return true
+	}
+	if d.Home != "" {
+		if rel, err := filepath.Rel(d.Home, dir); err == nil && !strings.HasPrefix(rel, "..") {
+			return containsPath(info, "~/"+rel)
 		}
 	}
 	return false
